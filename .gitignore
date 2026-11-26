@@ -7,3 +7,5 @@ __pycache__/
 node_modules/
 .next/
 .DS_Store
+# versioned reference data for scoring (the rule above would ignore it)
+!scoring/data/

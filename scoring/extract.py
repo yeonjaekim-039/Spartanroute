@@ -21,7 +21,8 @@ WHERE start_date = %s
 
 CANCEL_SQL = """
 SELECT agency, trip_id, start_date, route_id,
-       extract(epoch FROM last_seen_at)::bigint, schedule_relationship
+       extract(epoch FROM last_seen_at)::bigint, schedule_relationship,
+       extract(epoch FROM first_seen_at)::bigint
 FROM trip_cancellations
 WHERE start_date = %s
 """

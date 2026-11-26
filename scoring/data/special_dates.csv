@@ -1,0 +1,7 @@
+date,agency,kind,note
+2026-11-11,,modified,Veterans Day: VTA drops school-day trips (calendar_dates removes 1.5% of trips)
+2026-11-18,,disruption,"System-wide PM disruption (15-19h rows >10 min late: VTA 29.7%, BART 14.2%; usual ~3.5% / ~1%)"
+2026-11-19,BA,disruption,"PM rows >10 min late 20.6%, median 2.3 min"
+2026-11-20,BA,disruption,"PM rows >10 min late 13.7%, 1.6x usual trip count (extra trips)"
+2026-11-25,,modified,Thanksgiving week: day before Thanksgiving
+2026-11-27,,modified,Thanksgiving week: day after Thanksgiving

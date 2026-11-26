@@ -28,7 +28,10 @@ def test_process_agency_day_end_to_end(tmp_path):
     _, _, n, in_trips, active = day.version_check[1]
     assert n == 4 and in_trips == 0.75 and active == 0.75   # UNKNOWN isn't in the feed
     assert (day.day.day_type, day.day.kind) == ("weekday", "normal")
-    assert day.seen_trips == 4 and day.coverage == 1.0 and not day.low_coverage
+    assert day.seen_trips == 4 and day.coverage == 1.0
+
+    (tloop,) = day.outcomes
+    assert tloop.scheduled_start == at("9:00:00") and tloop.last_stop_seen is None
 
     statuses = [r.status for r in day.results]
     assert statuses.count(OBSERVED) == 3 and statuses.count("unmatched") == 1
@@ -42,7 +45,7 @@ def test_cache_round_trip(tmp_path):
     write_archive(tmp_path / "gtfs", "SC", "20261103")
     versions = scan_archive(tmp_path / "gtfs")["SC"]
     rows = [obs(arr=at("8:12:00"))]
-    cancels = [CancellationSighting("SC", "TLOOP", SD, "99", at("8:30:00"), None)]
+    cancels = [CancellationSighting("SC", "TLOOP", SD, "99", at("8:30:00"), None, at("6:00:00"))]
     db = cache.connect(tmp_path / "c.sqlite")
 
     cache.save_raw(db, SD, rows, cancels)
@@ -51,11 +54,12 @@ def test_cache_round_trip(tmp_path):
     day = process_agency_day("SC", D, versions, rows, cancels)
     for _ in range(2):  # re-running a day replaces, never duplicates
         cache.save_results(db, "SC", SD, day.version.version, day.results, day.outcomes)
-        cache.save_service_day(db, day.day, day.version_reason, day.seen_trips, day.coverage,
-                               day.low_coverage)
+        cache.save_service_day(db, day.day, day.version_reason, day.seen_trips, day.coverage)
         cache.save_version_check(db, "SC", SD, day.version_check)
+    cache.refresh_coverage_flags(db)
     assert db.execute("SELECT count(*), sum(status = 'cancelled') FROM obs_delay").fetchone() == (4, 3)
-    assert db.execute("SELECT cancelled, schedule_relationship FROM trip_outcome").fetchall() == [(1, None)]
+    assert db.execute("SELECT cancelled, schedule_relationship, scheduled_start FROM trip_outcome"
+                      ).fetchall() == [(1, None, at("9:00:00"))]
     assert db.execute("SELECT day_type, kind, low_coverage FROM service_day").fetchall() == [
         ("weekday", "normal", 0)]
 

@@ -19,8 +19,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import cache
-from .cancellations import CancellationSighting, TripOutcome, apply_outcomes, last_stop_seen, trip_outcomes
-from .daytype import DayInfo, classify_day, coverage
+from .cancellations import (CancellationSighting, TripOutcome, apply_outcomes, last_stop_seen,
+                            scheduled_starts, trip_outcomes)
+from .daytype import DayInfo, classify_day, coverage, load_special_dates
 from .delays import OBSERVED, DelayResult, Observation, compute_delay
 from .gtfs import (PACIFIC, FeedVersion, Schedule, choose_version, covering_versions, load_schedule,
                    load_stop_times, parse_date, scan_archive, trip_match_rate)
@@ -39,7 +40,6 @@ class AgencyDay:
     day: DayInfo
     seen_trips: int
     coverage: float | None
-    low_coverage: bool
     results: list[DelayResult]
     outcomes: list[TripOutcome]
 
@@ -57,6 +57,7 @@ def process_agency_day(
     obs: list[Observation],
     cancels: list[CancellationSighting],
     schedules: dict[str, Schedule] | None = None,
+    special: dict[tuple[date, str], tuple[str, str]] | None = None,
 ) -> AgencyDay:
     """All the per-day computation for one agency. Reads GTFS zips, nothing else."""
     version, reason = choose_version(versions, d)
@@ -79,12 +80,12 @@ def process_agency_day(
     stop_times = load_stop_times(version.path, trip_ids & schedule.trips.keys())
 
     results = [compute_delay(o, stop_times.get(o.trip_id), d) for o in obs]
-    outcomes = trip_outcomes(cancels, last_stop_seen(obs))
+    outcomes = trip_outcomes(cancels, last_stop_seen(obs), scheduled_starts(stop_times, d))
     results = apply_outcomes(results, outcomes, stop_times, schedule.trips, d)
 
-    day = classify_day(agency, schedule, d)
-    ratio, low = coverage(day.scheduled_trips, len(trip_ids))
-    return AgencyDay(agency, d, version, reason, check, day, len(trip_ids), ratio, low, results, outcomes)
+    day = classify_day(agency, schedule, d, special)
+    ratio = coverage(day.scheduled_trips, len(trip_ids))
+    return AgencyDay(agency, d, version, reason, check, day, len(trip_ids), ratio, results, outcomes)
 
 
 # --------------------------------------------------------------------------- reporting
@@ -97,7 +98,7 @@ def _quantiles(values: list[int]) -> tuple[float, float]:
     return statistics.median(values), q[8]
 
 
-def report(day: AgencyDay, out=sys.stdout) -> None:
+def report(day: AgencyDay, relative: float | None = None, low: bool = False, out=sys.stdout) -> None:
     a = day.agency
     p = lambda *s: print(*s, file=out)  # noqa: E731
     p(f"\n=== {AGENCY_NAMES.get(a, a)} ({a}) {day.service_date}")
@@ -106,11 +107,12 @@ def report(day: AgencyDay, out=sys.stdout) -> None:
         mark = "*" if chosen else " "
         p(f"  {mark} {v}: {in_trips:6.1%} of {n} trip_ids in trips.txt, {active:6.1%} with service active")
     d = day.day
-    p(f"day_type {d.day_type} ({d.kind}); main service {d.main_service} '{d.main_service_name}', "
+    p(f"day_type {d.day_type} ({d.kind}{': ' + d.note if d.note else ''}); main service {d.main_service} '{d.main_service_name}', "
       f"{d.scheduled_trips} scheduled trips; calendar_dates changes {d.trips_changed_share:.1%} of trips")
     cov = f"{day.coverage:.1%}" if day.coverage is not None else "n/a"
-    p(f"coverage {day.seen_trips} trips seen / {d.scheduled_trips} scheduled = {cov}"
-      + ("  ** LOW **" if day.low_coverage else ""))
+    rel = f", {relative:.2f}x the {d.day_type} median" if relative is not None else ""
+    p(f"coverage {day.seen_trips} trips seen / {d.scheduled_trips} scheduled = {cov}{rel}"
+      + ("  ** LOW **" if low else ""))
 
     real = [r for r in day.results if r.match != "schedule_only"]
     p(f"stop rows {len(real)}; matched to schedule: "
@@ -146,7 +148,8 @@ def worst_routes(day: AgencyDay, k: int = 5, min_trips: int = 10) -> list[tuple[
 # --------------------------------------------------------------------------- CLI
 
 
-def run_day(start_date: str, gtfs_root: Path, cache_path: Path, refresh: bool) -> list[AgencyDay]:
+def run_day(start_date: str, gtfs_root: Path, cache_path: Path, refresh: bool,
+            special_path: Path | None = None) -> list[tuple[AgencyDay, float | None, bool]]:
     d = parse_date(start_date)
     if d > last_complete_service_date():
         raise SystemExit(f"{start_date} isn't a completed service date yet")
@@ -165,17 +168,20 @@ def run_day(start_date: str, gtfs_root: Path, cache_path: Path, refresh: bool) -
         print(f"using cached snapshot: {len(obs)} stop rows, {len(cancels)} cancellations")
 
     archive = scan_archive(gtfs_root)
+    special = load_special_dates(special_path) if special_path else load_special_dates()
     days = []
     for agency in sorted(archive):
         a_obs = [o for o in obs if o.agency == agency]
         a_cancels = [c for c in cancels if c.agency == agency]
-        day = process_agency_day(agency, d, archive[agency], a_obs, a_cancels)
+        day = process_agency_day(agency, d, archive[agency], a_obs, a_cancels, special=special)
         cache.save_results(db, agency, start_date, day.version.version, day.results, day.outcomes)
-        cache.save_service_day(db, day.day, day.version_reason, day.seen_trips, day.coverage, day.low_coverage)
+        cache.save_service_day(db, day.day, day.version_reason, day.seen_trips, day.coverage)
         cache.save_version_check(db, agency, start_date, day.version_check)
         days.append(day)
+    cache.refresh_coverage_flags(db)
+    out = [(day, *cache.coverage_flag(db, day.agency, start_date)) for day in days]
     db.close()
-    return days
+    return out
 
 
 def classify_all_days(gtfs_root: Path, cache_path: Path) -> None:
@@ -187,10 +193,10 @@ def classify_all_days(gtfs_root: Path, cache_path: Path) -> None:
     finally:
         conn.close()
     archive = scan_archive(gtfs_root)
+    special = load_special_dates()
     schedules: dict[tuple[str, str], Schedule] = {}
     db = cache.connect(cache_path)
     last = last_complete_service_date()
-    print("agency | date     | dow | day_type | kind     | changed | version  | sched | seen  | coverage")
     for agency, start_date, seen in rows:
         d = parse_date(start_date)
         if agency not in archive or d > last:
@@ -201,13 +207,18 @@ def classify_all_days(gtfs_root: Path, cache_path: Path) -> None:
         key = (agency, v.version)
         if key not in schedules:
             schedules[key] = load_schedule(v.path, v.version)
-        info = classify_day(agency, schedules[key], d)
-        ratio, low = coverage(info.scheduled_trips, seen)
-        cache.save_service_day(db, info, reason, seen, ratio, low)
-        cov = "n/a" if ratio is None else f"{ratio:6.1%}" + ("  LOW" if low else "")
-        print(f"{agency:6} | {start_date} | {d:%a} | {info.day_type or '-':8} | {info.kind:8} | "
-              f"{info.trips_changed_share:7.1%} | "
-              f"{v.version} | {info.scheduled_trips:5} | {seen:5} | {cov}")
+        info = classify_day(agency, schedules[key], d, special)
+        cache.save_service_day(db, info, reason, seen, coverage(info.scheduled_trips, seen))
+    cache.refresh_coverage_flags(db)
+    print("agency | date     | dow | day_type | kind       | changed | sched | seen  | coverage | vs median")
+    for (agency, start_date, day_type, kind, changed, sched, seen, cov, rel, low) in db.execute(
+            "SELECT agency, start_date, day_type, kind, trips_changed_share, scheduled_trips, "
+            "seen_trips, coverage, relative_coverage, low_coverage FROM service_day ORDER BY start_date, agency"):
+        d = parse_date(start_date)
+        cov_s = "n/a" if cov is None else f"{cov:7.1%}"
+        rel_s = "n/a" if rel is None else f"{rel:5.2f}x"
+        print(f"{agency:6} | {start_date} | {d:%a} | {day_type or '-':8} | {kind:10} | {changed:7.1%} | "
+              f"{sched:5} | {seen:5} | {cov_s}  | {rel_s}{'  LOW' if low else ''}")
     db.close()
 
 
@@ -226,8 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.start_date:
         ap.error("give a service date or --days")
 
-    for day in run_day(args.start_date, args.gtfs, args.cache, args.refresh):
-        report(day)
+    for day, relative, low in run_day(args.start_date, args.gtfs, args.cache, args.refresh):
+        report(day, relative, low)
         if day.agency == "SC":
             print("\nworst 5 VTA routes by p90 (observed rows, routes with >= 10 trips):")
             print("route     | trips | rows  | median_min | p90_min")

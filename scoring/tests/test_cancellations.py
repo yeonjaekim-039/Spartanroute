@@ -1,7 +1,7 @@
 import pytest
 
 from scoring.cancellations import (CancellationSighting, apply_outcomes, last_stop_seen,
-                                   trip_outcomes)
+                                   scheduled_starts, trip_outcomes)
 from scoring.delays import CANCELLED, DELETED, OBSERVED, UNCONFIRMED, compute_delay
 from scoring.gtfs import load_schedule, load_stop_times
 
@@ -82,3 +82,14 @@ def test_cancelled_trip_missing_from_static_adds_nothing(gtfs):
     schedule, st = gtfs
     out = apply_outcomes([], trip_outcomes([sighting("RT-only")], {}), st, schedule.trips, D)
     assert out == []
+
+
+def test_scheduled_starts_and_first_seen_carried_to_outcome(gtfs):
+    _, st = gtfs
+    starts = scheduled_starts(st, D)
+    assert starts["T1"] == at("8:00:00") and starts["T2"] == at("25:10:00")
+    c = CancellationSighting("SC", "T1", SD, "22", 1000, "CANCELED", first_seen=900)
+    (o,) = trip_outcomes([c], {}, starts)
+    assert (o.first_cancel_seen, o.scheduled_start) == (900, at("8:00:00"))
+    (o,) = trip_outcomes([CancellationSighting("SC", "nope", SD, "22", 1000, None)], {}, starts)
+    assert (o.first_cancel_seen, o.scheduled_start) == (None, None)

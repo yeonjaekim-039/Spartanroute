@@ -32,6 +32,7 @@ class CancellationSighting:
     route_id: str | None
     last_seen: int
     schedule_relationship: str | None  # CANCELED | DELETED | None (recorded before 2026-11-26)
+    first_seen: int | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ class TripOutcome:
     schedule_relationship: str | None
     last_cancel_seen: int
     last_stop_seen: int | None  # None: never had a stop row
+    first_cancel_seen: int | None = None
+    scheduled_start: int | None = None  # first scheduled stop time; None if not in static GTFS
 
 
 def last_stop_seen(rows: Iterable) -> dict[TripKey, int]:
@@ -56,16 +59,32 @@ def last_stop_seen(rows: Iterable) -> dict[TripKey, int]:
     return out
 
 
+def scheduled_starts(stop_times: Mapping[str, list[StopTime]], service_date: date) -> dict[str, int]:
+    """trip_id -> epoch of its first scheduled stop."""
+    out = {}
+    for trip_id, stops in stop_times.items():
+        for st in stops:
+            secs = st.departure_s if st.departure_s is not None else st.arrival_s
+            if secs is not None:
+                out[trip_id] = scheduled_epoch(service_date, secs)
+                break
+    return out
+
+
 def trip_outcomes(
-    sightings: Iterable[CancellationSighting], stop_seen: Mapping[TripKey, int]
+    sightings: Iterable[CancellationSighting],
+    stop_seen: Mapping[TripKey, int],
+    starts: Mapping[str, int] | None = None,
 ) -> list[TripOutcome]:
+    starts = starts or {}
     out = []
     for c in sightings:
         last_stop = stop_seen.get((c.agency, c.trip_id, c.start_date))
         cancelled = last_stop is None or c.last_seen > last_stop
         out.append(
             TripOutcome(c.agency, c.trip_id, c.start_date, c.route_id, cancelled,
-                        c.schedule_relationship, c.last_seen, last_stop)
+                        c.schedule_relationship, c.last_seen, last_stop,
+                        c.first_seen, starts.get(c.trip_id))
         )
     return out
 

@@ -14,7 +14,7 @@ from dataclasses import astuple, fields
 from pathlib import Path
 
 from .cancellations import CancellationSighting, TripOutcome
-from .daytype import DayInfo
+from .daytype import DayInfo, flag_low_coverage
 from .delays import DelayResult, Observation
 
 DEFAULT_PATH = Path("data/scoring/cache.sqlite")
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS raw_stop_obs (
 CREATE INDEX IF NOT EXISTS raw_stop_obs_day ON raw_stop_obs (start_date, agency);
 CREATE TABLE IF NOT EXISTS raw_cancellations (
     agency TEXT, trip_id TEXT, start_date TEXT, route_id TEXT, last_seen INTEGER,
-    schedule_relationship TEXT
+    schedule_relationship TEXT, first_seen INTEGER
 );
 CREATE INDEX IF NOT EXISTS raw_cancellations_day ON raw_cancellations (start_date, agency);
 
@@ -46,13 +46,15 @@ CREATE INDEX IF NOT EXISTS obs_delay_bucket ON obs_delay (agency, route_id, stop
 CREATE TABLE IF NOT EXISTS trip_outcome (
     agency TEXT, trip_id TEXT, start_date TEXT, route_id TEXT, cancelled INTEGER,
     schedule_relationship TEXT, last_cancel_seen INTEGER, last_stop_seen INTEGER,
+    first_cancel_seen INTEGER, scheduled_start INTEGER,
     PRIMARY KEY (agency, trip_id, start_date)
 );
 CREATE TABLE IF NOT EXISTS service_day (
     agency TEXT, start_date TEXT, gtfs_version TEXT, version_reason TEXT,
-    dow_type TEXT, day_type TEXT, kind TEXT, main_service TEXT, main_service_name TEXT,
+    dow_type TEXT, day_type TEXT, kind TEXT, note TEXT, main_service TEXT, main_service_name TEXT,
     active_services TEXT, scheduled_trips INTEGER, n_exceptions INTEGER,
-    trips_changed_share REAL, seen_trips INTEGER, coverage REAL, low_coverage INTEGER,
+    trips_changed_share REAL, seen_trips INTEGER, coverage REAL,
+    relative_coverage REAL, low_coverage INTEGER,
     PRIMARY KEY (agency, start_date)
 );
 CREATE TABLE IF NOT EXISTS gtfs_version_check (
@@ -113,19 +115,38 @@ def save_results(
         _insert(conn, "obs_delay", (astuple(r) + (version,) for r in results), len(fields(DelayResult)) + 1)
         _insert(conn, "trip_outcome",
                 ((o.agency, o.trip_id, o.start_date, o.route_id, int(o.cancelled),
-                  o.schedule_relationship, o.last_cancel_seen, o.last_stop_seen) for o in outcomes), 8)
+                  o.schedule_relationship, o.last_cancel_seen, o.last_stop_seen,
+                  o.first_cancel_seen, o.scheduled_start) for o in outcomes), 10)
 
 
 def save_service_day(conn, info: DayInfo, version_reason: str, seen_trips: int,
-                     coverage: float | None, low: bool) -> None:
+                     coverage: float | None) -> None:
+    """relative_coverage / low_coverage are filled in by refresh_coverage_flags."""
     with conn:
         conn.execute(
-            "INSERT OR REPLACE INTO service_day VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO service_day VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (info.agency, info.service_date.strftime("%Y%m%d"), info.version, version_reason,
-             info.dow_type, info.day_type, info.kind, info.main_service, info.main_service_name,
-             ",".join(info.active_services), info.scheduled_trips, info.n_exceptions,
-             info.trips_changed_share, seen_trips, coverage, int(low)),
+             info.dow_type, info.day_type, info.kind, info.note, info.main_service,
+             info.main_service_name, ",".join(info.active_services), info.scheduled_trips,
+             info.n_exceptions, info.trips_changed_share, seen_trips, coverage, None, None),
         )
+
+
+def refresh_coverage_flags(conn) -> None:
+    """Recompute relative coverage for every cached day (it depends on the other days)."""
+    rows = conn.execute("SELECT agency, start_date, day_type, coverage FROM service_day").fetchall()
+    flags = flag_low_coverage(rows)
+    with conn:
+        conn.executemany(
+            "UPDATE service_day SET relative_coverage = ?, low_coverage = ? WHERE agency = ? AND start_date = ?",
+            [(rel, int(low), agency, sd) for (agency, sd), (rel, low) in flags.items()],
+        )
+
+
+def coverage_flag(conn, agency: str, start_date: str) -> tuple[float | None, bool]:
+    row = conn.execute("SELECT relative_coverage, low_coverage FROM service_day "
+                       "WHERE agency = ? AND start_date = ?", (agency, start_date)).fetchone()
+    return (row[0], bool(row[1])) if row else (None, False)
 
 
 def save_version_check(conn, agency: str, start_date: str,
