@@ -63,10 +63,14 @@ A laptop that sleeps leaves gaps in the data. Once the smoke test passes, move t
 
 ### Static schedules
 
-You'll need these for OpenTripPlanner (Phase 2) and to compute delay when a feed only reports predicted times:
+You'll need these for OpenTripPlanner (Phase 2) and to compute delay when a feed only reports predicted times (VTA reports no delays at all). Trip IDs can change between schedule versions, so every version is archived as `data/gtfs/<agency>/<feed_version>.zip` and never overwritten:
 ```bash
-docker compose run --rm -v "$PWD/data:/data" collector \
+docker compose run --rm --no-deps -T collector \
   python -m collector.fetch_static --out /data/gtfs
+```
+Running it again only writes a file when 511 publishes a new version. To archive a zip you already have, use `--import SC=/data/otp/vta-gtfs.zip`. On the VM, run it weekly from the host's crontab (two 511 requests a week):
+```
+23 11 * * 1  cd /root/spartanroute && docker compose run --rm --no-deps -T collector python -m collector.fetch_static --out /data/gtfs >> data/gtfs/fetch.log 2>&1
 ```
 
 ## Development

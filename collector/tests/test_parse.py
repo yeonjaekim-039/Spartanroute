@@ -27,6 +27,14 @@ FEED = {
                          "schedule_relationship": "CANCELED"},
             },
         },
+        {   # deleted (removed/replaced) trip, no start_date
+            "id": "2b",
+            "trip_update": {
+                "trip": {"trip_id": "T23-10", "route_id": "23",
+                         "schedule_relationship": "DELETED"},
+                "timestamp": "1762380100",
+            },
+        },
         {   # skipped stop + NO_DATA stop
             "id": "3",
             "trip_update": {
@@ -74,9 +82,22 @@ def test_time_only_update_keeps_delay_none():
 
 def test_cancellations_are_separate():
     obs, cancels = parse_trip_updates(FEED, "SC")
-    assert [c.trip_id for c in cancels] == ["T23-9"]
+    assert [c.trip_id for c in cancels] == ["T23-9", "T23-10"]
     assert cancels[0].route_id == "23"
-    assert all(o.trip_id != "T23-9" for o in obs)
+    assert all(o.trip_id not in ("T23-9", "T23-10") for o in obs)
+
+
+def test_cancellations_keep_canceled_vs_deleted():
+    _, cancels = parse_trip_updates(FEED, "SC")
+    rel = {c.trip_id: c.schedule_relationship for c in cancels}
+    assert rel == {"T23-9": "CANCELED", "T23-10": "DELETED"}
+
+
+def test_deleted_trip_without_start_date_uses_entity_timestamp():
+    _, cancels = parse_trip_updates(FEED, "SC")
+    deleted = next(c for c in cancels if c.trip_id == "T23-10")
+    assert deleted.start_date == service_date_from(1762380100)
+    assert deleted.feed_timestamp == 1762380100
 
 
 def test_skipped_kept_no_data_and_empty_dropped():
@@ -104,7 +125,7 @@ def test_missing_start_date_uses_entity_timestamp():
 def test_ignores_non_trip_entities_and_deleted():
     obs, cancels = parse_trip_updates(FEED, "SC")
     trip_ids = {o.trip_id for o in obs} | {c.trip_id for c in cancels}
-    assert trip_ids == {"T22-1", "T23-9", "T500-2"}
+    assert trip_ids == {"T22-1", "T23-9", "T23-10", "T500-2"}
 
 
 def test_empty_feed():

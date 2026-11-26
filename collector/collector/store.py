@@ -38,12 +38,17 @@ ON CONFLICT (agency, trip_id, start_date, stop_id, stop_sequence) DO UPDATE SET
 """
 
 UPSERT_CANCELLATION = """
-INSERT INTO trip_cancellations (agency, trip_id, start_date, route_id, feed_timestamp)
-VALUES (%(agency)s, %(trip_id)s, %(start_date)s, %(route_id)s, %(feed_timestamp)s)
+INSERT INTO trip_cancellations (
+    agency, trip_id, start_date, route_id, feed_timestamp, schedule_relationship
+) VALUES (
+    %(agency)s, %(trip_id)s, %(start_date)s, %(route_id)s, %(feed_timestamp)s,
+    %(schedule_relationship)s
+)
 ON CONFLICT (agency, trip_id, start_date) DO UPDATE SET
-    route_id       = COALESCE(EXCLUDED.route_id, trip_cancellations.route_id),
-    feed_timestamp = EXCLUDED.feed_timestamp,
-    last_seen_at   = now()
+    route_id              = COALESCE(EXCLUDED.route_id, trip_cancellations.route_id),
+    feed_timestamp        = EXCLUDED.feed_timestamp,
+    schedule_relationship = EXCLUDED.schedule_relationship,
+    last_seen_at          = now()
 """
 
 INSERT_POLL = """

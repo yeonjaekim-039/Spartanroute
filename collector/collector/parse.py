@@ -50,6 +50,10 @@ class TripCancellation:
     start_date: str
     route_id: str | None
     feed_timestamp: int | None
+    # CANCELED: the trip was scheduled but won't run.
+    # DELETED: the trip was removed from the feed, usually because it was replaced
+    # (e.g. by an ADDED trip), so riders may still have had a bus.
+    schedule_relationship: str
 
 
 def _to_int(value) -> int | None:
@@ -98,9 +102,12 @@ def parse_trip_updates(
         direction_id = _to_int(trip.get("direction_id"))
         vehicle_id = (tu.get("vehicle") or {}).get("id")
 
-        if trip.get("schedule_relationship") in ("CANCELED", "DELETED"):
+        trip_relationship = trip.get("schedule_relationship")
+        if trip_relationship in ("CANCELED", "DELETED"):
             cancellations.append(
-                TripCancellation(agency, trip_id, start_date, route_id, entity_ts)
+                TripCancellation(
+                    agency, trip_id, start_date, route_id, entity_ts, trip_relationship
+                )
             )
             continue
 

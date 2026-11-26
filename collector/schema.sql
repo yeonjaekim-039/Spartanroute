@@ -46,8 +46,28 @@ CREATE TABLE IF NOT EXISTS trip_cancellations (
     feed_timestamp  BIGINT,
     first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Latest trip-level relationship seen: CANCELED (won't run) or DELETED
+    -- (removed, usually replaced). NULL = recorded before this column existed.
+    schedule_relationship TEXT,
     PRIMARY KEY (agency, trip_id, start_date)
 );
+
+-- Migration 2026-11: databases created before schedule_relationship existed.
+-- Nullable with no default, so this is a metadata-only change (no table rewrite),
+-- and old collector code that doesn't send the column keeps working.
+-- Checked first because ALTER TABLE takes an exclusive lock even when the column
+-- already exists, and this file runs on every collector start.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'trip_cancellations'
+          AND column_name = 'schedule_relationship'
+    ) THEN
+        ALTER TABLE trip_cancellations ADD COLUMN schedule_relationship TEXT;
+    END IF;
+END $$;
 
 -- One row per poll: lightweight monitoring ("is the collector alive?").
 CREATE TABLE IF NOT EXISTS feed_polls (

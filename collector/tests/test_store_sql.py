@@ -11,7 +11,7 @@ DB_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DB_URL, reason="TEST_DATABASE_URL not set")
 
 
-def feed(delay, ts):
+def feed(delay, ts, t2_relationship="CANCELED"):
     return {
         "header": {"timestamp": str(ts)},
         "entity": [
@@ -22,7 +22,7 @@ def feed(delay, ts):
             }},
             {"id": "2", "trip_update": {
                 "trip": {"trip_id": "T2", "start_date": "20261105",
-                         "schedule_relationship": "CANCELED"}}},
+                         "schedule_relationship": t2_relationship}}},
         ],
     }
 
@@ -57,3 +57,42 @@ def test_log_poll(store):
     with store._conn.cursor() as cur:
         cur.execute("SELECT agency, status, n_observations FROM feed_polls")
         assert cur.fetchall() == [("SC", "ok", 3)]
+
+
+def test_cancellation_stores_latest_relationship(store):
+    store.save(*parse_trip_updates(feed(60, 1000), "SC"))
+    with store._conn.cursor() as cur:
+        cur.execute("SELECT trip_id, schedule_relationship FROM trip_cancellations")
+        assert cur.fetchall() == [("T2", "CANCELED")]
+    store.save(*parse_trip_updates(feed(60, 1100, "DELETED"), "SC"))
+    with store._conn.cursor() as cur:
+        cur.execute("SELECT trip_id, schedule_relationship, feed_timestamp FROM trip_cancellations")
+        assert cur.fetchall() == [("T2", "DELETED", 1100)]
+
+
+OLD_CANCELLATIONS_TABLE = """
+CREATE TABLE trip_cancellations (
+    agency TEXT NOT NULL, trip_id TEXT NOT NULL, start_date TEXT NOT NULL,
+    route_id TEXT, feed_timestamp BIGINT,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agency, trip_id, start_date)
+)
+"""
+
+
+def test_migration_adds_column_and_keeps_old_rows(store):
+    # Recreate the table as it was before schedule_relationship existed.
+    with store._conn.cursor() as cur:
+        cur.execute("DROP TABLE trip_cancellations")
+        cur.execute(OLD_CANCELLATIONS_TABLE)
+        cur.execute("INSERT INTO trip_cancellations (agency, trip_id, start_date) "
+                    "VALUES ('SC', 'OLD', '20261101')")
+    store._conn.commit()
+
+    store.init_schema()  # what the new collector runs at startup
+
+    store.save(*parse_trip_updates(feed(60, 1000, "DELETED"), "SC"))
+    with store._conn.cursor() as cur:
+        cur.execute("SELECT trip_id, schedule_relationship FROM trip_cancellations ORDER BY trip_id")
+        assert cur.fetchall() == [("OLD", None), ("T2", "DELETED")]
