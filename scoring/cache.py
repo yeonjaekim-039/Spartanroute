@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS obs_delay (
     agency TEXT, trip_id TEXT, start_date TEXT, stop_id TEXT, stop_sequence INTEGER,
     gtfs_stop_sequence INTEGER, route_id TEXT, direction_id INTEGER, event TEXT,
     event_time INTEGER, scheduled_time INTEGER, delay_s INTEGER, delay_source TEXT,
-    lead_s INTEGER, match TEXT, status TEXT, sched_hour INTEGER, gtfs_version TEXT
+    lead_s INTEGER, match TEXT, status TEXT, sched_hour INTEGER,
+    dep_delay_s INTEGER, dep_source TEXT, timepoint INTEGER, gtfs_version TEXT
 );
 CREATE INDEX IF NOT EXISTS obs_delay_day ON obs_delay (start_date, agency);
 CREATE INDEX IF NOT EXISTS obs_delay_bucket ON obs_delay (agency, route_id, stop_id, sched_hour);

@@ -126,6 +126,9 @@ class StopTime:
     stop_id: str
     arrival_s: int | None
     departure_s: int | None
+    # GTFS timepoint: 1 = exact time (buses hold here), 0 = approximate/interpolated.
+    # Blank means exact when times are given (GTFS spec).
+    timepoint: bool = True
 
 
 @dataclass
@@ -181,6 +184,7 @@ def load_stop_times(path: str | Path, trip_ids: set[str]) -> dict[str, list[Stop
                     r["stop_id"],
                     parse_gtfs_time(r.get("arrival_time")),
                     parse_gtfs_time(r.get("departure_time")),
+                    (r.get("timepoint") or "").strip() != "0",
                 )
             )
     for stops in out.values():

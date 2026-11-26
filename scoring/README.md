@@ -23,3 +23,18 @@ python -m scoring.run_day 20261117        # compute one completed service date, 
 python -m scoring.run_day --days          # day_type + coverage for every collected date
 python -m pytest scoring                  # tests (no DB needed)
 ```
+
+## Delay distributions (step 2)
+
+| Module | Does |
+|---|---|
+| `outcomes.py` | One outcome per trip × day × stop; next-bus wait for cancelled trips |
+| `histograms.py` | 30 s bins, −10 to +60 min, under/over; probabilities, quantiles, blending |
+| `distributions.py` | L0–L4 buckets, `w = n/(n+k)` blending, `estimate(...)` with level, trip-days and n_days |
+| `build_dist.py` | Builds `stop_outcome` and every level into the cache |
+
+```bash
+python -m scoring.build_dist                 # after run_day; cache only, ~3 min
+python scoring/tools/fixture_check.py        # estimates for the OTP fixture's legs
+python scoring/tools/departure_check.py      # are VTA timepoint departures missing at random?
+```

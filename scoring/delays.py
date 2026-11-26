@@ -10,6 +10,11 @@
   CONFIRM_LEAD_S before the event. Polls run every ~180 s, so a value seen
   within 240 s of the event is effectively the outcome. Otherwise the stored value
   is only a forecast and the vehicle dropped out of the feed: "unconfirmed".
+* Departure delay (boarding risk, PLAN.md C1): reported departure delay (BART)
+  or departure_time vs scheduled departure (VTA timepoints); at VTA
+  non-timepoints the arrival delay stands in (buses don't hold there). At
+  timepoints without a departure_time it's left out ("missing_timepoint"):
+  buses hold at timepoints, so arrival would overstate early departures.
 """
 
 from __future__ import annotations
@@ -70,6 +75,9 @@ class DelayResult:
     match: str  # trip_seq | stop_id | no_trip | no_stop | schedule_only
     status: str
     sched_hour: int | None  # local hour of scheduled_time, for bucketing
+    dep_delay_s: int | None = None
+    dep_source: str | None = None  # reported | arrival_proxy | missing_timepoint
+    timepoint: bool | None = None  # from GTFS; None when unmatched
 
 
 def local_hour(epoch: int | None) -> int | None:
@@ -144,6 +152,7 @@ def compute_delay(
         delay, source = t - scheduled, "schedule"
 
     lead = t - obs.last_seen if t is not None else None
+    dep_delay, dep_source = departure_delay(obs, st, service_date, event, delay)
 
     if obs.stop_relationship == "SKIPPED":
         status = SKIPPED
@@ -176,4 +185,23 @@ def compute_delay(
         match=match,
         status=status,
         sched_hour=local_hour(scheduled),
+        dep_delay_s=dep_delay,
+        dep_source=dep_source,
+        timepoint=st.timepoint if st else None,
     )
+
+
+def departure_delay(
+    obs: Observation, st: StopTime | None, service_date: date, event: str | None, delay: int | None
+) -> tuple[int | None, str | None]:
+    if obs.departure_delay is not None:
+        return obs.departure_delay, "reported"
+    if obs.departure_time is not None and st is not None:
+        secs = st.departure_s if st.departure_s is not None else st.arrival_s
+        if secs is not None:
+            return obs.departure_time - scheduled_epoch(service_date, secs), "reported"
+    if st is None or delay is None or event != "arrival":
+        return None, None
+    if st.timepoint:
+        return None, "missing_timepoint"
+    return delay, "arrival_proxy"

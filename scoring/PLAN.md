@@ -92,3 +92,31 @@ Data as of 2026-11-25 ~18:00 PT: 2.94 M stop rows (1.3 GB), service dates 11-05 
     - Rows where `start_date` disagrees with the local arrival date are negligible (119 rows).
     - No duplicate stop rows.
     - BART average delay was elevated on 11-18 to 11-21 (3.2–4.2 min vs ~1.4 min typical), with an extra ~400 trips on 11-20. Treat it as a real disruption and keep it.
+
+---
+
+## Part C: Delay distributions (step 2, approved 2026-11-26)
+
+### Evidence (20 usable service dates, 11-06 to 11-25)
+- VTA sends `departure_time` only at timepoints (69% of timepoint rows, 0% elsewhere) and never a delay. BART sends departure delays but never a negative one, so BART shows no early departures by construction.
+- Buses hold at VTA timepoints: 32.5% arrive > 1 min early, 2.9% depart that early.
+- **Missing departures are not missing at random.** Intermediate timepoint rows without `departure_time` arrive early far more often (48.5% > 1 min early, median −0.90 min) than rows with one (27.9%, median +0.22 min); the late tail is the same (~10% > 5 min late). The gap is flat across hours. Last stops never have a departure (expected; nobody boards there).
+
+### 1. Per-stop outcomes (`outcomes.py`, cache table `stop_outcome`)
+One row per (trip, service date, stop) on every usable day (low-coverage days excluded; disruption, modified and holiday days kept, holidays under their GTFS day_type).
+- `outcome`: ran | dropped (vanished from the feed; counts as ran for P(cancel)) | cancelled | deleted (counted separately, not in P(cancel)).
+- **Departure delay (boarding risk), trips that ran:** BART reported delay; VTA timepoint with `departure_time`: departure − scheduled departure; VTA non-timepoint: arrival delay as proxy (no holding; dwell makes it slightly overstate earliness). **VTA timepoint without `departure_time`: left out** (`dep`). Because that's biased low (see evidence), a second histogram `dep_hi` fills those rows with the arrival delay as an upper bound; estimates report both until we decide.
+- **Arrival delay (alighting risk), trips that ran:** as in step 1.
+- **Effective delay** (`eff`, ran + cancelled): ran = arrival delay. Cancelled = time until the **next scheduled non-cancelled trip** on the same route and direction reaches that stop that service day: its observed time if its row is observed, otherwise its scheduled time (including trips never seen in the feed, from GTFS, and realtime-only extra trips), minus the cancelled trip's scheduled time. No later trip that day → over-60-min bin, counted as `no_next_bus`.
+- **v2:** use the first bus to *physically* reach the stop after the cancelled trip's scheduled time (that can be the previous trip running late), instead of the next scheduled one.
+
+### 2. Histograms, buckets, fallback (`histograms.py`, `distributions.py`)
+- 30 s bins from −10 to +60 min plus under/over bins. Measures per bucket: `dep`, `dep_hi`, `arr`, `eff`.
+- Counts per bucket: rows, trip-days, **n_days (distinct service dates; days, not trips, are the independent unit for the tails)**, ran, dropped, cancelled, deleted, no_next_bus.
+- P(cancel) = cancelled / (ran + dropped + cancelled), reported on its own.
+- Levels: L0 (agency, route, direction, stop, scheduled hour, day_type); L1 same stop, hour ±1; L2 route + direction, same fifth of the trip by stop position, same hour; L3 route + direction, all hours; L4 agency.
+- Blending from L4 up with w = n/(n+k), k = 20 trip-days (n scaled by the share of rows that have the measure). Every estimate returns the blended distribution, P(cancel), and per level: n trip-days, n_days, weight; plus the level with the largest weight.
+- All levels are precomputed into the cache by `python -m scoring.build_dist` (cached days only, no VM access).
+
+### 3. Sanity check
+Fixture `routing/tests/fixtures/plan_milpitas_to_sjsu.json` (its stop IDs are synthetic, so stops are matched by name and route, direction from GTFS). Each leg at its own scheduled hour, weekday: P(departs > 1 min early) at boarding (with the `dep_hi` bound), P(cancelled), P(arrives > 5 min late) at alighting, effective-delay p90, and the level used with trip-days and n_days.
